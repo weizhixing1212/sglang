@@ -1,0 +1,85 @@
+name: Verify shared prefetch tests (fork only)
+on:
+  push:
+    branches: ['verify/prefetch-linux-acdd459']
+permissions:
+  contents: read
+jobs:
+  lint:
+    if: github.repository == 'weizhixing1212/sglang'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3ea43e50c4f2c73461c28cb316cc453d782e3a57
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Verify the exact PR tree and base
+        run: |
+          git switch -c verify-local-prefetch
+          test "$(git rev-parse HEAD)" = "3ea43e50c4f2c73461c28cb316cc453d782e3a57"
+          test "$(git rev-parse HEAD^1)" = "acdd459769ff56efdf663836657d6b1c4ed5b80d"
+          test "$(git diff --name-only HEAD^1 HEAD)" = "test/registered/unit/mem_cache/test_unified_cache_linker.py"
+          git diff --check HEAD^1 HEAD
+          git show --stat --oneline HEAD
+      - name: Install pre-commit
+        run: python -m pip install pre-commit==4.7.0 pyyaml
+      - name: Check all tracked files without skips
+        run: |
+          unset SKIP
+          pre-commit run --all-files --show-diff-on-failure
+          git diff --exit-code
+          git diff --cached --exit-code
+  native-cpu:
+    if: github.repository == 'weizhixing1212/sglang'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SGLANG_IS_IN_CI: 'true'
+      SGLANG_ENABLE_ASYNC_ASSERT: 'true'
+      SGLANG_TEST_MAX_RETRY: '0'
+      USE_VENV: 'false'
+      UV_SYSTEM_PYTHON: '1'
+      TARGET_FILE: test/registered/unit/mem_cache/test_unified_cache_linker.py
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3ea43e50c4f2c73461c28cb316cc453d782e3a57
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+      - name: Check baseline and install upstream build tools
+        run: |
+          test "$(git diff --name-only HEAD^1 HEAD)" = "$TARGET_FILE"
+          git switch --detach acdd459769ff56efdf663836657d6b1c4ed5b80d
+          df -h /
+          bash scripts/ci/utils/install_rust_protoc.sh
+      - name: Install the upstream CPU CI environment
+        run: uv pip install -e 'python[dev]' --index-strategy unsafe-best-match --prerelease allow
+      - name: Run the original test file on the upstream parent
+        run: |
+          unset CUDA_VISIBLE_DEVICES
+          python -c 'import torch, pytest, sglang; print(torch.__version__, pytest.__version__, sglang.__file__); assert not torch.cuda.is_available()'
+          git diff --exit-code -- "$TARGET_FILE"
+          python "$TARGET_FILE"
+      - name: Run the new worker tests and full unmodified runner on the PR commit
+        run: |
+          unset CUDA_VISIBLE_DEVICES
+          git switch --detach 3ea43e50c4f2c73461c28cb316cc453d782e3a57
+          test "$(git rev-parse HEAD)" = "3ea43e50c4f2c73461c28cb316cc453d782e3a57"
+          git diff --exit-code -- "$TARGET_FILE"
+          python -m pytest -v -rs "$TARGET_FILE::TestMooncakePrefetch"
+          python "$TARGET_FILE"
+          git diff --exit-code -- "$TARGET_FILE"
